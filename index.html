@@ -1,321 +1,75 @@
 <!DOCTYPE html>
-<html lang="sv">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0f1115">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>GråboGuessr</title>
-<link rel="icon" href="favicon.ico">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-<link rel="stylesheet" href="style.css?v=26">
-<!-- Inlined (not in style.css) so this renders instantly, before the
-     external stylesheet has even finished loading - the whole point is to
-     never show an unstyled flash while the background photo/font load in. -->
-<style>
-  #page-loading {
-    position: fixed; inset: 0; z-index: 9999;
-    background: #0C1220;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
-    transition: opacity .4s ease;
-  }
-  #page-loading.fade-hidden { opacity: 0; pointer-events: none; }
-  #page-loading .spinner {
-    width: 44px; height: 44px; border-radius: 50%;
-    border: 4px solid rgba(255,255,255,.25); border-top-color: #EA5B44;
-    animation: page-loading-spin .8s linear infinite;
-  }
-  @keyframes page-loading-spin { to { transform: rotate(360deg); } }
-  #page-loading p { color: #fff; font-family: system-ui, sans-serif; font-weight: 600; font-size: 15px; }
-</style>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-
-  <div id="page-loading">
-    <div class="spinner"></div>
-    <p>Laddar…</p>
+  <!-- Photo -->
+  <div id="photo-view">
+    <img id="photo" src="" alt="Guess this spot in Gråbo" draggable="false">
+    <div id="photo-hint">Pinch to zoom · double-tap to reset</div>
   </div>
-  <script>
-    (function () {
-      var el = document.getElementById('page-loading');
-      var pending = 2;
-      function done() {
-        pending--;
-        if (pending <= 0 && el) el.classList.add('fade-hidden');
-      }
-      var img = new Image();
-      img.onload = done;
-      img.onerror = done;
-      img.src = 'assets/bg-torget.jpg';
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(done).catch(done);
-      } else {
-        done();
-      }
-      setTimeout(function () { if (el) el.classList.add('fade-hidden'); }, 4000);
-    })();
-  </script>
 
-  <!-- Singleplayer game screen -->
-  <div id="game" class="hidden">
-    <div id="photo-panel">
-      <img id="photo" src="" alt="Gissa var i Gråbo detta foto togs">
-      <div id="hud">
-        <span id="round-info">Round 1 / 5</span>
-        <span id="score-info">Score: 0</span>
-        <span id="timer-info" class="hidden"></span>
-      </div>
-      <button id="quit-btn" class="quit-btn">✕ Avsluta</button>
-    </div>
-    <div id="map-panel">
-      <div id="map"></div>
-      <button id="guess-btn" class="btn" disabled>Gissa</button>
-    </div>
-    <div id="round-loading" class="round-loading">
-      <p>Laddar nästa runda…</p>
+  <!-- Top bar -->
+  <div id="hud">
+    <div id="dots"></div>
+    <div id="hud-right">
+      <span id="round-info">1/5</span>
+      <span id="score-info">0 pts</span>
     </div>
   </div>
 
-  <div id="result-modal" class="hidden">
-    <div id="result-box">
-      <h2 id="result-title"></h2>
-      <p id="result-distance"></p>
-      <p id="result-points"></p>
-      <button id="next-btn" class="btn">Nästa runda</button>
+  <!-- Map sheet -->
+  <div id="map-sheet" class="collapsed">
+    <div id="map"></div>
+    <div id="map-tap" aria-label="Open map"><span>🗺️ Tap to guess</span></div>
+    <button id="map-close" aria-label="Close map">▾</button>
+    <button id="guess-btn" disabled>Tap the map to place your pin</button>
+
+    <div id="result-card">
+      <div id="result-title"></div>
+      <div id="result-distance"></div>
+      <div id="result-bar"><div id="result-fill"></div></div>
+      <div id="result-points"></div>
+      <button id="next-btn">Next</button>
     </div>
   </div>
 
-  <!-- Start screen -->
-  <div id="start-modal">
-    <div id="top-pills">
-      <div class="pill" id="user-pill">
-        <span class="pill-avatar loading" id="user-pill-avatar">?</span>
-        <span id="user-pill-name" class="loading">…</span>
-      </div>
-      <button class="pill pill-btn" id="leaderboard-btn">
-        <img class="coin-icon" src="assets/coin-icon.png" alt="">
-        <span id="points-display" class="loading">…</span>
-      </button>
-    </div>
-    <div id="start-box">
+  <!-- Start -->
+  <div id="start-modal" class="modal">
+    <div class="box">
       <h1>GråboGuessr</h1>
-      <p>Hur väl känner du till Gråbo?</p>
-
-      <div class="start-actions">
-        <button id="start-btn" class="btn">Enkelspelarspel</button>
-        <button id="multiplayer-btn" class="btn btn-outline">Flerspelarläge</button>
-      </div>
-
-      <button type="button" id="about-btn" class="text-link">Läs mer</button>
+      <p>Look at the photo, then tap the map where you think it was taken. The closer you are, the more points you get.</p>
+      <ul>
+        <li>📷 Pinch the photo to zoom</li>
+        <li>🗺️ Tap the small map to open it</li>
+        <li>📍 Drag the pin to fine-tune</li>
+      </ul>
+      <div id="best-line"></div>
+      <button id="start-btn" class="primary">Start game</button>
     </div>
   </div>
 
-  <!-- Singleplayer: settings, shown after clicking "Enkelspelarspel" -->
-  <div id="sp-settings-modal" class="hidden">
-    <div id="sp-settings-box">
-      <h2>Enkelspelarspel</h2>
-      <div id="sp-settings">
-        <div class="lobby-setting-row">
-          <label>Tid per runda</label>
-          <div class="seg-group" id="sp-setting-timer">
-            <button type="button" class="seg-btn" data-value="30">30s</button>
-            <button type="button" class="seg-btn active" data-value="60">60s</button>
-            <button type="button" class="seg-btn" data-value="90">90s</button>
-            <button type="button" class="seg-btn" data-value="0" title="Ingen gräns">∞</button>
-          </div>
-        </div>
-        <div class="lobby-setting-row">
-          <label>Antal rundor</label>
-          <div class="seg-group" id="sp-setting-rounds">
-            <button type="button" class="seg-btn" data-value="3">3</button>
-            <button type="button" class="seg-btn active" data-value="5">5</button>
-            <button type="button" class="seg-btn" data-value="7">7</button>
-            <button type="button" class="seg-btn" data-value="10">10</button>
-          </div>
-        </div>
-        <div class="lobby-setting-row">
-          <label>Svårighetsgrad</label>
-          <div class="seg-group" id="sp-setting-difficulty">
-            <button type="button" class="seg-btn active" data-value="easy">Lätt</button>
-            <button type="button" class="seg-btn" data-value="medium">Medel</button>
-            <button type="button" class="seg-btn" data-value="hard">Svår</button>
-          </div>
-        </div>
-      </div>
-      <button type="button" id="sp-start-confirm-btn" class="btn">Starta</button>
-      <button type="button" id="sp-settings-back-btn" class="btn btn-text">Tillbaka</button>
-    </div>
-  </div>
-
-  <!-- About / rules info, opened via "Läs mer" -->
-  <div id="about-modal" class="hidden">
-    <div id="about-box">
-      <h2>Om GråboGuessr</h2>
-      <p>Fem foton, tagna runt om i Gråbo. Du placerar en nål på kartan där du tror bilden togs - ju närmare, desto fler poäng.</p>
-      <p>Flerspelarläge låter dig och en vän tävla i samma rundor i realtid, med egna inställningar för antal rundor, tid per runda och svårighetsgrad.</p>
-      <p>Dina Gråbopoäng sparas mellan omgångar och syns på topplistan.</p>
-      <button type="button" id="about-close" class="btn">Stäng</button>
-    </div>
-  </div>
-
-  <div id="end-modal" class="hidden">
-    <div id="end-box">
-      <h1>Spelet slut</h1>
-      <p id="final-score"></p>
-      <button id="restart-btn" class="btn">Spela igen</button>
-    </div>
-  </div>
-
-  <!-- Username entry (first visit only) -->
-  <div id="username-modal" class="hidden">
-    <div id="username-box">
-      <h1>Vem spelar?</h1>
-      <p>Välj ett namn för topplistan. Du loggas in automatiskt nästa gång.</p>
-      <form id="username-form">
-        <input id="username-input" type="text" maxlength="24" placeholder="Ditt namn" autocomplete="off" required>
-        <button id="username-submit" type="submit" class="btn">Klar</button>
-      </form>
-    </div>
-  </div>
-
-  <!-- Leaderboard -->
-  <div id="leaderboard-modal" class="hidden">
-    <div id="leaderboard-box">
-      <h2>Topplista</h2>
-      <ul id="leaderboard-list"></ul>
-      <button id="leaderboard-close" class="btn">Stäng</button>
-    </div>
-  </div>
-
-  <!-- Multiplayer: create/join -->
-  <div id="multiplayer-modal" class="hidden">
-    <div id="multiplayer-box">
-      <h2>Flerspelarläge</h2>
-
-      <div class="mp-section">
-        <button id="mp-create-btn" class="btn">Skapa rum</button>
-      </div>
-
-      <div class="mp-divider">eller</div>
-
-      <div class="mp-section mp-join-row">
-        <input id="mp-join-code" type="text" maxlength="4" placeholder="KOD" autocomplete="off">
-        <button id="mp-join-btn" class="btn btn-outline">Gå med</button>
-      </div>
-
-      <button id="mp-back-btn" class="btn btn-text">Tillbaka</button>
-    </div>
-  </div>
-
-  <!-- Multiplayer: lobby -->
-  <div id="lobby-modal" class="hidden">
-    <div id="lobby-box">
-      <h2>Mitt rum</h2>
-      <div class="lobby-code-label">Kod</div>
-      <div id="lobby-code"></div>
-      <div class="lobby-code-label">Spelare</div>
-      <ul id="lobby-players"></ul>
-
-      <div class="lobby-code-label">Inställningar</div>
-      <div id="lobby-settings">
-        <div class="lobby-setting-row">
-          <label>Tid per runda</label>
-          <div class="seg-group" id="setting-timer">
-            <button type="button" class="seg-btn" data-value="30">30s</button>
-            <button type="button" class="seg-btn active" data-value="60">60s</button>
-            <button type="button" class="seg-btn" data-value="90">90s</button>
-            <button type="button" class="seg-btn" data-value="0" title="Ingen gräns">∞</button>
-          </div>
-        </div>
-        <div class="lobby-setting-row">
-          <label>Antal rundor</label>
-          <div class="seg-group" id="setting-rounds">
-            <button type="button" class="seg-btn" data-value="3">3</button>
-            <button type="button" class="seg-btn active" data-value="5">5</button>
-            <button type="button" class="seg-btn" data-value="7">7</button>
-            <button type="button" class="seg-btn" data-value="10">10</button>
-          </div>
-        </div>
-        <div class="lobby-setting-row">
-          <label>Svårighetsgrad</label>
-          <div class="seg-group" id="setting-difficulty">
-            <button type="button" class="seg-btn active" data-value="easy">Lätt</button>
-            <button type="button" class="seg-btn" data-value="medium">Medel</button>
-            <button type="button" class="seg-btn" data-value="hard">Svår</button>
-          </div>
-        </div>
-      </div>
-
-      <button id="lobby-start-btn" class="btn hidden" disabled>Starta</button>
-      <button id="lobby-leave-btn" class="btn btn-text">Lämna</button>
-    </div>
-  </div>
-
-  <!-- Multiplayer game screen -->
-  <div id="mp-game" class="hidden">
-    <div class="photo-panel">
-      <img id="mp-photo" src="" alt="Gissa var i Gråbo detta foto togs">
-      <div class="hud">
-        <span id="mp-round-info">Runda 1 / 5</span>
-        <span id="mp-timer-info" class="hidden"></span>
-      </div>
-      <button id="mp-quit-btn" class="quit-btn">✕ Avsluta</button>
-    </div>
-    <div class="map-panel">
-      <div id="mp-map"></div>
-      <button id="mp-guess-btn" class="btn" disabled>Gissa</button>
-    </div>
-    <div id="mp-round-loading" class="round-loading">
-      <p>Laddar nästa runda…</p>
-    </div>
-  </div>
-
-  <!-- Multiplayer: round reveal -->
-  <div id="mp-result-modal" class="hidden">
-    <div class="result-box">
-      <h2>Rundans resultat</h2>
-      <div id="mp-result-text"></div>
-      <p id="mp-result-waiting" class="hidden">Väntar på att värden ska fortsätta…</p>
-      <button id="mp-next-btn" class="btn">Nästa runda</button>
-    </div>
-  </div>
-
-  <!-- Multiplayer: final standings -->
-  <div id="mp-final-modal" class="hidden">
-    <div class="end-box">
-      <h1>Spelet slut</h1>
-      <ul id="mp-final-list"></ul>
-      <button id="mp-final-close" class="btn">Klar</button>
-    </div>
-  </div>
-
-  <!-- Multiplayer: blocking spinner for room create/join/start network calls -->
-  <div id="mp-loading" class="hidden">
-    <div class="spinner"></div>
-    <p id="mp-loading-text">Laddar…</p>
-  </div>
-
-  <!-- Generic confirm dialog, replacing native confirm() - see customConfirm() in game.js -->
-  <div id="confirm-modal" class="hidden">
-    <div id="confirm-box">
-      <p id="confirm-message"></p>
-      <div class="confirm-actions">
-        <button type="button" id="confirm-yes" class="btn">Ja</button>
-        <button type="button" id="confirm-no" class="btn btn-outline">Avbryt</button>
-      </div>
+  <!-- End -->
+  <div id="end-modal" class="modal hidden">
+    <div class="box">
+      <h1>Game over</h1>
+      <div id="final-score"></div>
+      <div id="final-rating"></div>
+      <div id="best-line-end"></div>
+      <button id="restart-btn" class="primary">Play again</button>
     </div>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="firebase-config.js"></script>
-  <script src="auth.js?v=5"></script>
-  <script src="leaderboard.js?v=3"></script>
-  <script src="spots.js?v=3"></script>
-  <script src="game.js?v=20"></script>
-  <script src="multiplayer.js?v=15"></script>
+  <script src="spots.js"></script>
+  <script src="game.js"></script>
 </body>
 </html>
