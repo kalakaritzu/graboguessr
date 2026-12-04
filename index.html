@@ -2,7 +2,9 @@
 <html lang="sv">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#8C1F14">
+<meta name="mobile-web-app-capable" content="yes">
 <title>GråboGuessr</title>
 <link rel="icon" href="favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -10,6 +12,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <link rel="stylesheet" href="style.css?v=26">
+<link rel="stylesheet" href="mobile.css?v=1">
 <!-- Inlined (not in style.css) so this renders instantly, before the
      external stylesheet has even finished loading - the whole point is to
      never show an unstyled flash while the background photo/font load in. -->
@@ -317,5 +320,6 @@
   <script src="spots.js?v=3"></script>
   <script src="game.js?v=20"></script>
   <script src="multiplayer.js?v=15"></script>
+  <script src="mobile.js?v=1"></script>
 </body>
 </html>
