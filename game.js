@@ -1,73 +1,134 @@
 const GRABO_CENTER = [57.8272, 12.2916];
-const ROUNDS = Math.min(5, SPOTS.length);
+let ROUNDS = Math.min(5, SPOTS.length); // overridden by the "Antal rundor" setting each game
+const MAX_DISTANCE_KM = 5; // distance at which score hits 0
 const MAX_POINTS = 1000;
-const SCORE_SCALE_KM = 0.4;   // smaller = stricter. ~780pts at 100m, ~290 at 500m, ~80 at 1km
-const PERFECT_KM = 0.02;      // within 20m counts as perfect (phone GPS error)
 
-let round = 0, score = 0, order = [];
-let guessMarker = null, actualMarker = null, line = null;
+let round = 0;
+let score = 0;
+let order = [];
+let guessMarker = null;
+let actualMarker = null;
 let guessLatLng = null;
-let map = null;
-let locked = false; // true after guessing, until next round
+let roundLocked = false; // true once the guess is submitted - the pin can no longer move
+let map, line;
+let spDifficulty = 'easy';
 
-const $ = (id) => document.getElementById(id);
-const sheet = $('map-sheet');
-
-/* ---------- storage (safe) ---------- */
-function getBest() { try { return parseInt(localStorage.getItem('graboBest') || '0', 10); } catch (e) { return 0; } }
-function setBest(v) { try { localStorage.setItem('graboBest', String(v)); } catch (e) {} }
-
-/* ---------- map ---------- */
-function pinIcon(kind) {
-  return L.divIcon({ className: '', html: `<div class="pin ${kind}"></div>`, iconSize: [28, 28], iconAnchor: [14, 28] });
-}
-
-function initMap() {
-  map = L.map('map', { zoomControl: true, tap: true, tapTolerance: 20 }).setView(GRABO_CENTER, 14);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; OpenStreetMap'
-  }).addTo(map);
-
-  map.on('click', (e) => {
-    if (locked || !sheet.classList.contains('expanded')) return;
-    placeGuess(e.latlng);
+// Custom replacement for native confirm() (which renders as an ugly
+// browser-chrome dialog stamped with the page's URL) - styled to match the
+// rest of the UI instead. Shared by singleplayer and multiplayer's quit
+// buttons. Resolves true/false like confirm() would, just asynchronously.
+function customConfirm(message) {
+  return new Promise((resolve) => {
+    document.getElementById('confirm-message').textContent = message;
+    document.getElementById('confirm-modal').classList.remove('hidden');
+    const yesBtn = document.getElementById('confirm-yes');
+    const noBtn = document.getElementById('confirm-no');
+    function cleanup(result) {
+      document.getElementById('confirm-modal').classList.add('hidden');
+      yesBtn.removeEventListener('click', onYes);
+      noBtn.removeEventListener('click', onNo);
+      resolve(result);
+    }
+    function onYes() { cleanup(true); }
+    function onNo() { cleanup(false); }
+    yesBtn.addEventListener('click', onYes);
+    noBtn.addEventListener('click', onNo);
   });
 }
 
-function placeGuess(latlng) {
-  guessLatLng = latlng;
-  if (!guessMarker) {
-    guessMarker = L.marker(latlng, { icon: pinIcon('guess'), draggable: true }).addTo(map);
-    guessMarker.on('dragend', () => { guessLatLng = guessMarker.getLatLng(); });
-  } else {
-    guessMarker.setLatLng(latlng);
+// Difficulty filters applied to a round's photo - "medium"/"hard" make it
+// harder to read without touching the underlying image or scoring. Shared
+// by singleplayer and multiplayer.
+function applyDifficultyFilter(imgEl, difficulty) {
+  imgEl.classList.remove('difficulty-medium', 'difficulty-hard');
+  if (difficulty === 'medium') imgEl.classList.add('difficulty-medium');
+  if (difficulty === 'hard') imgEl.classList.add('difficulty-hard');
+}
+
+// Shared per-round countdown, used by both singleplayer (#timer-info) and
+// multiplayer (#mp-timer-info) - each screen gets its own instance bound to
+// its own display element and its own "ran out of time" behavior.
+function createRoundTimer(displayEl, onExpire) {
+  let interval = null;
+  function stop() {
+    if (interval) { clearInterval(interval); interval = null; }
+    displayEl.classList.add('hidden');
   }
-  const b = $('guess-btn');
-  b.disabled = false;
-  b.textContent = 'Guess';
+  function start(seconds) {
+    stop();
+    if (!seconds) return; // 0 = "Ingen gräns" (no limit)
+    let remaining = seconds;
+    displayEl.classList.remove('hidden');
+    displayEl.textContent = `${remaining}s`;
+    interval = setInterval(() => {
+      remaining--;
+      if (remaining <= 0) { stop(); onExpire(); return; }
+      displayEl.textContent = `${remaining}s`;
+    }, 1000);
+  }
+  return { start, stop };
 }
 
-function resetGuessButton() {
-  const b = $('guess-btn');
-  b.disabled = true;
-  b.textContent = 'Tap the map to place your pin';
+// A row of pill buttons where exactly one is "active" - replaces native
+// <select> for settings so they fit the game's own rounded-pill look
+// instead of default browser dropdown chrome. Shared by singleplayer and
+// multiplayer's settings rows.
+function setupSegmentedControl(groupEl, onChange) {
+  const buttons = Array.from(groupEl.querySelectorAll('.seg-btn'));
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled || btn.classList.contains('active')) return;
+      buttons.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      onChange(btn.dataset.value);
+    });
+  });
+  return {
+    getValue() {
+      const active = groupEl.querySelector('.seg-btn.active');
+      return active ? active.dataset.value : null;
+    },
+    setValue(value) {
+      buttons.forEach((b) => b.classList.toggle('active', b.dataset.value === String(value)));
+    },
+    setDisabled(disabled) {
+      buttons.forEach((b) => { b.disabled = disabled; });
+    }
+  };
 }
 
-function setSheet(state) {
-  sheet.classList.remove('collapsed', 'expanded', 'result');
-  sheet.classList.add(state);
-  // let the CSS transition finish, then fix Leaflet's size
-  setTimeout(() => map && map.invalidateSize(), 280);
+function initMap() {
+  map = L.map('map').setView(GRABO_CENTER, 14);
+  // Keep the required OpenStreetMap credit but drop Leaflet's own "Leaflet" self-promo prefix.
+  map.attributionControl.setPrefix(false);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+
+  map.on('click', (e) => {
+    if (roundLocked) return; // guess already submitted this round
+    guessLatLng = e.latlng;
+    if (guessMarker) map.removeLayer(guessMarker);
+    guessMarker = L.marker(guessLatLng).addTo(map);
+    document.getElementById('guess-btn').disabled = false;
+  });
 }
 
-/* ---------- helpers ---------- */
+// The map panel grows on hover for a closer look at the guess; Leaflet needs
+// a manual nudge to redraw itself correctly once the resize finishes.
+const mapPanel = document.getElementById('map-panel');
+mapPanel.addEventListener('transitionend', (e) => {
+  if (e.propertyName === 'width' && map) map.invalidateSize();
+});
+
 function haversine(lat1, lng1, lat2, lng2) {
   const R = 6371;
   const dLat = (lat2 - lat1) * Math.PI / 180;
   const dLng = (lng2 - lng1) * Math.PI / 180;
   const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLng / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
@@ -80,196 +141,228 @@ function shuffle(arr) {
   return a;
 }
 
-function calcPoints(distKm) {
-  if (distKm <= PERFECT_KM) return MAX_POINTS;
-  return Math.round(MAX_POINTS * Math.exp(-distKm / SCORE_SCALE_KM));
-}
+const spTimerControl = setupSegmentedControl(document.getElementById('sp-setting-timer'), () => {});
+const spRoundsControl = setupSegmentedControl(document.getElementById('sp-setting-rounds'), () => {});
+const spDifficultyControl = setupSegmentedControl(document.getElementById('sp-setting-difficulty'), () => {});
 
-function fmtDist(km) {
-  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(2)} km`;
-}
-
-function renderDots() {
-  $('dots').innerHTML = Array.from({ length: ROUNDS }, (_, i) =>
-    `<i class="${i < round ? 'done' : i === round ? 'current' : ''}"></i>`).join('');
-}
-
-function bestLine() {
-  const best = getBest();
-  return best ? `Best score: ${best} / ${ROUNDS * MAX_POINTS}` : '';
-}
-
-/* ---------- game flow ---------- */
 function startGame() {
-  score = 0; round = 0;
+  ROUNDS = Math.min(Number(spRoundsControl.getValue()), SPOTS.length);
+  spDifficulty = spDifficultyControl.getValue();
+  spTimerSeconds = Number(spTimerControl.getValue());
+  score = 0;
+  round = 0;
   order = shuffle([...Array(SPOTS.length).keys()]).slice(0, ROUNDS);
-  $('start-modal').classList.add('hidden');
-  $('end-modal').classList.add('hidden');
+  document.getElementById('start-modal').classList.add('hidden');
+  document.getElementById('sp-settings-modal').classList.add('hidden');
+  document.getElementById('end-modal').classList.add('hidden');
+  document.getElementById('game').classList.remove('hidden');
   if (!map) initMap();
   loadRound();
 }
 
 function loadRound() {
-  locked = false;
   guessLatLng = null;
-  [guessMarker, actualMarker, line].forEach((l) => l && map.removeLayer(l));
-  guessMarker = actualMarker = line = null;
-  resetGuessButton();
-  setSheet('collapsed');
+  roundLocked = false;
+  if (guessMarker) { map.removeLayer(guessMarker); guessMarker = null; }
+  if (actualMarker) { map.removeLayer(actualMarker); actualMarker = null; }
+  if (line) { map.removeLayer(line); line = null; }
   map.setView(GRABO_CENTER, 14);
+  document.getElementById('map-panel').classList.remove('reveal');
+  document.getElementById('guess-btn').disabled = true;
 
   const spot = SPOTS[order[round]];
-  $('photo').src = spot.photo;
-  resetZoom();
-  $('round-info').textContent = `${round + 1}/${ROUNDS}`;
-  $('score-info').textContent = `${score} pts`;
-  renderDots();
+  const photoEl = document.getElementById('photo');
+  const roundLoadingEl = document.getElementById('round-loading');
+  roundLoadingEl.classList.remove('fade-hidden');
+  photoEl.onload = () => roundLoadingEl.classList.add('fade-hidden');
+  photoEl.onerror = () => roundLoadingEl.classList.add('fade-hidden');
+  applyDifficultyFilter(photoEl, spDifficulty);
+  photoEl.src = spot.photo;
 
-  const hint = $('photo-hint');
-  hint.classList.remove('fade');
-  setTimeout(() => hint.classList.add('fade'), round === 0 ? 4000 : 1500);
-
-  // preload next photo
-  if (round + 1 < ROUNDS) new Image().src = SPOTS[order[round + 1]].photo;
+  document.getElementById('round-info').textContent = `Runda ${round + 1} / ${ROUNDS}`;
+  document.getElementById('score-info').textContent = `Poäng: ${score}`;
+  resetPhotoZoom();
+  spTimer.start(spTimerSeconds);
 }
 
-function makeGuess() {
-  if (locked || !guessLatLng) return;
-  locked = true;
-  if (navigator.vibrate) navigator.vibrate(30);
+// Scroll-to-zoom on the photo, centered on the cursor, plus click-and-drag
+// panning once zoomed in - lets you lean in on signs, plates, storefronts
+// etc. for clues without leaving the round. Shared by singleplayer and
+// multiplayer's photo panels (each gets its own independent zoom/pan state),
+// since multiplayer.js calls this again for #mp-photo.
+function setupPhotoZoom(imgId, panelSelector) {
+  const photoEl = document.getElementById(imgId);
+  const photoPanel = document.querySelector(panelSelector);
+  photoEl.draggable = false;
+  photoEl.style.transformOrigin = '50% 50%';
 
+  let photoZoom = 1;
+  let panX = 0;
+  let panY = 0;
+  const MIN_ZOOM = 1;
+  const MAX_ZOOM = 4;
+
+  function applyPhotoTransform() {
+    photoEl.style.transform = `translate(${panX}px, ${panY}px) scale(${photoZoom})`;
+    photoEl.style.cursor = photoZoom > 1 ? 'grab' : 'zoom-in';
+  }
+
+  function clampPan() {
+    const rect = photoPanel.getBoundingClientRect();
+    const maxX = (photoZoom - 1) * rect.width / 2;
+    const maxY = (photoZoom - 1) * rect.height / 2;
+    panX = Math.min(maxX, Math.max(-maxX, panX));
+    panY = Math.min(maxY, Math.max(-maxY, panY));
+  }
+
+  function reset() {
+    photoZoom = 1;
+    panX = 0;
+    panY = 0;
+    applyPhotoTransform();
+  }
+
+  photoPanel.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const rect = photoPanel.getBoundingClientRect();
+    const cx = e.clientX - rect.left - rect.width / 2;
+    const cy = e.clientY - rect.top - rect.height / 2;
+
+    // Point under the cursor, in unscaled image space, before this zoom step.
+    const imgX = (cx - panX) / photoZoom;
+    const imgY = (cy - panY) / photoZoom;
+
+    photoZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, photoZoom - e.deltaY * 0.0015 * photoZoom));
+
+    // Re-solve pan so that same image point stays under the cursor.
+    panX = cx - imgX * photoZoom;
+    panY = cy - imgY * photoZoom;
+    clampPan();
+    applyPhotoTransform();
+  }, { passive: false });
+
+  let dragging = false;
+  let dragStartX = 0, dragStartY = 0, panStartX = 0, panStartY = 0;
+
+  photoPanel.addEventListener('mousedown', (e) => {
+    if (photoZoom <= 1) return;
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    panStartX = panX;
+    panStartY = panY;
+    photoEl.style.cursor = 'grabbing';
+    e.preventDefault();
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    panX = panStartX + (e.clientX - dragStartX);
+    panY = panStartY + (e.clientY - dragStartY);
+    clampPan();
+    applyPhotoTransform();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    photoEl.style.cursor = photoZoom > 1 ? 'grab' : 'zoom-in';
+  });
+
+  return reset;
+}
+
+const resetPhotoZoom = setupPhotoZoom('photo', '#photo-panel');
+
+let spTimerSeconds = 60;
+const spTimer = createRoundTimer(document.getElementById('timer-info'), () => {
+  // Ran out of time without guessing - auto-guess at the town center so the
+  // round still ends instead of leaving the player stuck.
+  if (!roundLocked) {
+    guessLatLng = { lat: GRABO_CENTER[0], lng: GRABO_CENTER[1] };
+    makeGuess();
+  }
+});
+
+function makeGuess() {
+  roundLocked = true;
+  spTimer.stop();
+  document.getElementById('guess-btn').disabled = true;
   const spot = SPOTS[order[round]];
   const dist = haversine(guessLatLng.lat, guessLatLng.lng, spot.lat, spot.lng);
-  const points = calcPoints(dist);
+  const points = Math.max(0, Math.round(MAX_POINTS * (1 - dist / MAX_DISTANCE_KM)));
   score += points;
+  if (typeof addPoints === 'function') addPoints(points); // Gråbopoäng - counts from singleplayer too
 
-  guessMarker.dragging.disable();
-  actualMarker = L.marker([spot.lat, spot.lng], { icon: pinIcon('actual') }).addTo(map);
-  line = L.polyline([guessLatLng, [spot.lat, spot.lng]], { color: '#e74c3c', weight: 4, dashArray: '8 8' }).addTo(map);
+  actualMarker = L.marker([spot.lat, spot.lng], {
+    icon: L.icon({
+      iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
+      iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
+      shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+      iconSize: [25, 41], iconAnchor: [12, 41]
+    })
+  }).addTo(map);
 
-  setSheet('result');
-  setTimeout(() => map.fitBounds(line.getBounds(), { padding: [70, 70], paddingBottomRight: [70, 220], maxZoom: 18 }), 300);
+  line = L.polyline([guessLatLng, [spot.lat, spot.lng]], { color: 'red' }).addTo(map);
+  map.fitBounds(line.getBounds(), { padding: [40, 40] });
+  document.getElementById('map-panel').classList.add('reveal');
 
-  $('result-title').textContent = dist <= PERFECT_KM ? '🎯 Spot on!' : 'Your guess was';
-  $('result-distance').textContent = dist <= PERFECT_KM ? fmtDist(dist) : `${fmtDist(dist)} away`;
-  $('score-info').textContent = `${score} pts`;
-  $('next-btn').textContent = round + 1 >= ROUNDS ? 'See results' : 'Next round';
-
-  // animate points + bar
-  const fill = $('result-fill');
-  fill.style.transition = 'none'; fill.style.width = '0%';
-  void fill.offsetWidth;
-  fill.style.transition = 'width 1s ease';
-  fill.style.width = (points / MAX_POINTS * 100) + '%';
-  const t0 = performance.now();
-  (function tick(t) {
-    const p = Math.min(1, (t - t0) / 1000);
-    $('result-points').textContent = `+${Math.round(points * p)} pts`;
-    if (p < 1) requestAnimationFrame(tick);
-  })(t0);
+  document.getElementById('result-title').textContent =
+    dist < 0.05 ? 'Helt rätt!' : 'Rundans resultat';
+  document.getElementById('result-distance').textContent =
+    `Avstånd: ${(dist * 1000).toFixed(0)} m`;
+  document.getElementById('result-points').textContent =
+    `Poäng: ${points}`;
+  document.getElementById('result-modal').classList.remove('hidden');
 }
 
 function nextRound() {
+  document.getElementById('result-modal').classList.add('hidden');
   round++;
-  if (round >= ROUNDS) return endGame();
-  loadRound();
-}
-
-function endGame() {
-  const best = getBest();
-  const isNew = score > best;
-  if (isNew) setBest(score);
-  const pct = score / (ROUNDS * MAX_POINTS);
-  $('final-score').textContent = `${score} / ${ROUNDS * MAX_POINTS}`;
-  $('final-rating').textContent =
-    pct > 0.85 ? '🏆 Gråbo legend' : pct > 0.6 ? '🚲 Local' : pct > 0.3 ? '🙂 Getting to know the place' : '🧭 Tourist';
-  $('best-line-end').textContent = isNew && best ? '🎉 New best score!' : bestLine();
-  $('end-modal').classList.remove('hidden');
-  setSheet('collapsed');
-}
-
-/* ---------- photo pinch / pan / double-tap zoom ---------- */
-const photoView = $('photo-view');
-const photoEl = $('photo');
-let zs = 1, zx = 0, zy = 0;
-const ptrs = new Map();
-let startDist = 0, startScale = 1, lastTap = 0;
-
-function applyZoom() {
-  const w = photoView.clientWidth, h = photoView.clientHeight;
-  zs = Math.min(6, Math.max(1, zs));
-  // keep image covering the view when zoomed
-  zx = Math.min(0, Math.max(w - w * zs, zx));
-  zy = Math.min(0, Math.max(h - h * zs, zy));
-  if (zs === 1) { zx = 0; zy = 0; }
-  photoEl.style.transform = `translate(${zx}px, ${zy}px) scale(${zs})`;
-}
-function resetZoom() { zs = 1; zx = 0; zy = 0; applyZoom(); }
-
-function zoomAt(cx, cy, newScale) {
-  const ratio = newScale / zs;
-  zx = cx - (cx - zx) * ratio;
-  zy = cy - (cy - zy) * ratio;
-  zs = newScale;
-  applyZoom();
-}
-
-photoView.addEventListener('pointerdown', (e) => {
-  photoView.setPointerCapture(e.pointerId);
-  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (ptrs.size === 2) {
-    const [a, b] = [...ptrs.values()];
-    startDist = Math.hypot(a.x - b.x, a.y - b.y);
-    startScale = zs;
+  if (round >= ROUNDS) {
+    document.getElementById('final-score').textContent = `Slutresultat: ${score} / ${ROUNDS * MAX_POINTS}`;
+    document.getElementById('end-modal').classList.remove('hidden');
+    document.getElementById('game').classList.add('hidden');
+  } else {
+    loadRound();
   }
-  if (ptrs.size === 1) {
-    const now = Date.now();
-    if (now - lastTap < 300) {
-      zs > 1 ? resetZoom() : zoomAt(e.clientX, e.clientY, 2.5);
-    }
-    lastTap = now;
-  }
+}
+
+// "Enkelspelarspel" opens the settings screen first, rather than jumping
+// straight into a game - "Starta" there is what actually calls startGame().
+// "Spela igen" after a finished game skips straight back in with whatever
+// settings were used last, since re-picking them every replay would be
+// tedious for a quick rematch.
+document.getElementById('start-btn').addEventListener('click', () => {
+  document.getElementById('start-modal').classList.add('hidden');
+  document.getElementById('sp-settings-modal').classList.remove('hidden');
+});
+document.getElementById('sp-start-confirm-btn').addEventListener('click', startGame);
+document.getElementById('sp-settings-back-btn').addEventListener('click', () => {
+  document.getElementById('sp-settings-modal').classList.add('hidden');
+  document.getElementById('start-modal').classList.remove('hidden');
+});
+document.getElementById('restart-btn').addEventListener('click', startGame);
+document.getElementById('guess-btn').addEventListener('click', makeGuess);
+document.getElementById('next-btn').addEventListener('click', nextRound);
+
+document.getElementById('about-btn').addEventListener('click', () => {
+  document.getElementById('about-modal').classList.remove('hidden');
+});
+document.getElementById('about-close').addEventListener('click', () => {
+  document.getElementById('about-modal').classList.add('hidden');
 });
 
-photoView.addEventListener('pointermove', (e) => {
-  if (!ptrs.has(e.pointerId)) return;
-  const prev = ptrs.get(e.pointerId);
-  const cur = { x: e.clientX, y: e.clientY };
-  if (ptrs.size === 1 && zs > 1) {
-    zx += cur.x - prev.x; zy += cur.y - prev.y;
-    applyZoom();
-  } else if (ptrs.size === 2) {
-    ptrs.set(e.pointerId, cur);
-    const [a, b] = [...ptrs.values()];
-    const d = Math.hypot(a.x - b.x, a.y - b.y);
-    zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, startScale * d / startDist);
-    return;
-  }
-  ptrs.set(e.pointerId, cur);
+document.getElementById('quit-btn').addEventListener('click', async () => {
+  if (!(await customConfirm('Avsluta spelet?'))) return;
+  spTimer.stop();
+  document.getElementById('game').classList.add('hidden');
+  document.getElementById('result-modal').classList.add('hidden');
+  document.getElementById('start-modal').classList.remove('hidden');
 });
-
-['pointerup', 'pointercancel'].forEach((ev) =>
-  photoView.addEventListener(ev, (e) => ptrs.delete(e.pointerId)));
-
-photoView.addEventListener('wheel', (e) => {
-  e.preventDefault();
-  zoomAt(e.clientX, e.clientY, zs * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
-}, { passive: false });
-
-window.addEventListener('resize', () => { applyZoom(); map && map.invalidateSize(); });
-
-/* ---------- buttons ---------- */
-$('start-btn').addEventListener('click', startGame);
-$('restart-btn').addEventListener('click', startGame);
-$('guess-btn').addEventListener('click', makeGuess);
-$('next-btn').addEventListener('click', nextRound);
-$('map-tap').addEventListener('click', () => setSheet('expanded'));
-$('map-close').addEventListener('click', () => setSheet('collapsed'));
-
-$('best-line').textContent = bestLine();
 
 if (SPOTS.length === 0) {
-  document.querySelector('#start-modal .box p').textContent =
-    'No photo spots added yet. Add photos and run build_spots.py (or edit spots.js).';
-  $('start-btn').disabled = true;
+  document.querySelector('#start-box p').textContent =
+    'Inga foton tillagda än. Lägg till poster i spots.js först.';
+  document.getElementById('start-btn').disabled = true;
 }
